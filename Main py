@@ -1,104 +1,95 @@
-Xavierimport ctypes
+import ctypes
 import sys
 import os
 import platform
 import traceback
 import requests
-from email.utils import parsedate_to_datetime
-from datetime import datetime, timedelta, timezone
-
-IST = timezone(timedelta(hours=5, minutes=30))
-
-def get_real_time_ist(timeout=3.0, retries=3):
-    'Fetch real current time from trusted servers (with retries & fallback).'
-    hosts = ['https://www.google.com', 'https://www.cloudflare.com', 'https://www.bing.com']
-    for attempt in range(retries):
-        for host in hosts:
-            try:
-                r = requests.head(host, timeout=timeout, allow_redirects=True)
-                date_hdr = r.headers.get('Date')
-                if not date_hdr:
-                    raise ValueError('No Date header')
-                utc_time = parsedate_to_datetime(date_hdr).astimezone(timezone.utc)
-                real_time = utc_time.astimezone(IST)
-                return real_time
-            except Exception:
-                pass
-    return datetime.now(IST)
-
-def parse_expiry_ist(expiry_str_inner):
-    dt = datetime.strptime(expiry_str_inner, '%d-%b-%Y %I:%M %p')
-    return dt.replace(tzinfo=IST)
-
-def hard_exit(msg=None, code=1):
-    '\nForcefully terminate the process at OS level so Python-level monkeypatching cannot bypass.\n'
-    try:
-        if msg:
-            try:
-                sys.stderr.write(str(msg) + '\n')
-                sys.stderr.flush()
-            except Exception:
-                pass
-        if os.name == 'nt':
-            try:
-                ctypes.windll.kernel32.ExitProcess(int(code))
-            except Exception:
-                pass
-        else:
-            try:
-                libc = ctypes.CDLL(None)
-                _exit = getattr(libc, '_exit', None)
-                if _exit:
-                    _exit(int(code))
-                else:
-                    libc.exit(int(code))
-            except Exception:
-                pass
-        try:
-            os._exit(int(code))
-        except Exception:
-            pass
-        try:
-            import signal
-            os.kill(os.getpid(), signal.SIGKILL)
-        except Exception:
-            pass
-    except Exception:
-        try:
-            raise SystemExit(code)
-        except Exception:
-            pass
-
-def is_expired(expiry_ist_dt, time_fetcher=get_real_time_ist):
-    now = time_fetcher()
-    return now >= expiry_ist_dt
-
-expiry_str = '25-Dec-2026 05:06 PM'
-expiry = parse_expiry_ist(expiry_str)
-try:
-    if is_expired(expiry):
-        hard_exit('❌ Expired — access denied.')
-except Exception as e:
-    tb = traceback.format_exc()
-    hard_exit('⚠️ Real-time/expiry check failed: ' + str(e) + '\n' + tb)
-
-import sys
-import os
 import time
 import random
 import json
 import re
-import requests
 import threading
 import uuid
 import secrets
 import base64
 import httpx
 import urllib.parse
-from datetime import datetime
+from email.utils import parsedate_to_datetime
+from datetime import datetime, timedelta, timezone
 from concurrent.futures import ThreadPoolExecutor
 from user_agent import generate_user_agent
 from cfonts import render
+
+# ═════════════════════════════════════════════════════════════════
+#  ACCESS CHECK — GITHUB CHATID FILE
+# ═════════════════════════════════════════════════════════════════
+CHATID_URL = "https://raw.githubusercontent.com/zippy121id-sys/Xavier/main/Chatid"
+IST = timezone(timedelta(hours=5, minutes=30))
+
+def get_real_time_ist(timeout=3.0, retries=3):
+    hosts = ['https://www.google.com', 'https://www.cloudflare.com', 'https://www.bing.com']
+    for _ in range(retries):
+        for host in hosts:
+            try:
+                r = requests.head(host, timeout=timeout, allow_redirects=True)
+                date_hdr = r.headers.get('Date')
+                if not date_hdr: raise ValueError('No Date header')
+                utc_time = parsedate_to_datetime(date_hdr).astimezone(timezone.utc)
+                return utc_time.astimezone(IST)
+            except Exception:
+                pass
+    return datetime.now(IST)
+
+def hard_exit(msg=None, code=1):
+    try:
+        if msg:
+            try: sys.stderr.write(str(msg) + '\n'); sys.stderr.flush()
+            except Exception: pass
+        if os.name == 'nt':
+            try: ctypes.windll.kernel32.ExitProcess(int(code))
+            except Exception: pass
+        else:
+            try:
+                libc = ctypes.CDLL(None)
+                _exit = getattr(libc, '_exit', None)
+                if _exit: _exit(int(code))
+                else: libc.exit(int(code))
+            except Exception: pass
+        try: os._exit(int(code))
+        except Exception: pass
+    except Exception:
+        try: raise SystemExit(code)
+        except Exception: pass
+
+def fetch_chatid_db():
+    try:
+        r = requests.get(CHATID_URL, timeout=15)
+        if r.status_code != 200: return None
+        db = {}
+        for line in r.text.splitlines():
+            line = line.strip()
+            if not line or line.startswith('#'): continue
+            parts = line.split()
+            if len(parts) < 2: continue
+            try:
+                dt = datetime.strptime(parts[1], '%d/%m/%Y').replace(tzinfo=IST)
+                dt = dt.replace(hour=23, minute=59, second=59)
+                db[parts[0]] = dt
+            except Exception:
+                continue
+        return db
+    except Exception:
+        return None
+
+def verify_access(chat_id):
+    db = fetch_chatid_db()
+    if db is None: return False, "⚠️ Could not reach access server."
+    if chat_id not in db: return False, "❌ Access Denied — Chat ID not in paid list."
+    expiry = db[chat_id]
+    now = get_real_time_ist()
+    if now >= expiry: return False, f"❌ Access Expired on {expiry.strftime('%d/%m/%Y')}."
+    days_left = (expiry - now).days
+    return True, f"✅ Access Granted — expires {expiry.strftime('%d/%m/%Y')} ({days_left} days left)"
 
 # ═════════════════════════════════════════════════════════════════
 #  XAVIER UI COLORS
@@ -124,28 +115,18 @@ THREADS = 120
 AGE_MIN_PK = 43464475395
 AGE_MAX_PK = 50289297647
 
-# ═════════════════════════════════════════════════════════════════
-#  SAFE INPUT
-# ═════════════════════════════════════════════════════════════════
 def safe_input(prompt):
-    try:
-        return input(prompt).strip()
-    except (EOFError, KeyboardInterrupt):
-        return ""
+    try: return input(prompt).strip()
+    except (EOFError, KeyboardInterrupt): return ""
 
-# ═════════════════════════════════════════════════════════════════
-#  BANNER
-# ═════════════════════════════════════════════════════════════════
 def clear():
     os.system('cls' if os.name == 'nt' else 'clear')
 
 def banner():
     clear()
     print(XAVIER + "═" * 70 + RESET)
-    try:
-        print(render('XAVIER', font='block', colors=['cyan', 'white'], align='center'))
-    except Exception:
-        print(XAVIER + "     X A V I E R     " + RESET)
+    try: print(render('XAVIER', font='block', colors=['cyan', 'white'], align='center'))
+    except Exception: print(XAVIER + "     X A V I E R     " + RESET)
     print(XAVIER + "═" * 70 + RESET)
     print(f"{PURPLE}   ⚡ XAVIER GMAIL HUNTER ⚡   {DIM}| 2021 Age Range{RESET}")
     print(f"{GOLD}   👑 Credits : @x1vierr{RESET}")
@@ -154,10 +135,8 @@ def banner():
 def welcome_screen():
     clear()
     print(XAVIER + "═" * 70 + RESET)
-    try:
-        print(render('XAVIER', font='block', colors=['cyan', 'white'], align='center'))
-    except Exception:
-        print(XAVIER + "     X A V I E R     " + RESET)
+    try: print(render('XAVIER', font='block', colors=['cyan', 'white'], align='center'))
+    except Exception: print(XAVIER + "     X A V I E R     " + RESET)
     print(XAVIER + "═" * 70 + RESET)
     print()
     print(f"{GOLD}   ╔══════════════════════════════════════════════════════════╗{RESET}")
@@ -177,7 +156,7 @@ def welcome_screen():
     safe_input(f"{XAVIER}   ➜ Press {GREEN}{BOLD}ENTER{RESET}{XAVIER} to continue...{RESET}")
 
 # ═════════════════════════════════════════════════════════════════
-#  STARTUP
+#  STARTUP & ACCESS CHECK
 # ═════════════════════════════════════════════════════════════════
 welcome_screen()
 banner()
@@ -190,7 +169,16 @@ print("")
 if not chat_id or not bot_token:
     print(f"{RED}❌ Chat ID / Bot Token missing!{RESET}")
     time.sleep(2)
-    sys.exit(1)
+    hard_exit("missing credentials")
+
+print(f"{DIM}   Verifying access...{RESET}")
+ok, msg = verify_access(chat_id)
+if not ok:
+    print(f"\n{RED}{BOLD}{msg}{RESET}\n")
+    time.sleep(3)
+    hard_exit("access denied")
+print(f"{GREEN}{msg}{RESET}")
+time.sleep(1.2)
 
 banner()
 print(f"{GREEN}⚡ Starting XAVIER Engine...{RESET}")
@@ -326,8 +314,7 @@ class GoogleChecker:
         try:
             with open('tl.txt', 'r') as f:
                 line = f.read().strip()
-                if not line:
-                    raise Exception("Empty tl")
+                if not line: raise Exception("Empty tl")
                 tl, host = line.split('//')
         except:
             time.sleep(3)
@@ -362,13 +349,16 @@ class GoogleChecker:
             'https://accounts.google.com/_/signup/usernameavailability',
             params=params, cookies=cookies, headers=headers, data=data, timeout=10
         )
-        if '"gf.uar",1' in response.text:
-            return 'good'
+        if '"gf.uar",1' in response.text: return 'good'
         elif '"er",null,null,null,null,400' in response.text:
             time.sleep(1)
             return self.check_availability(email)
         else:
             return 'bad'
+
+# ═════════════════════════════════════════════════════════════════
+#  INSTAGRAM CHECKER
+# ═════════════════════════════════════════════════════════════════
 class InstagramChecker:
     def __init__(self):
         self.session = requests.Session()
@@ -379,8 +369,7 @@ class InstagramChecker:
 
     def _ensure_tokens(self):
         with self.lock:
-            if self.csrf and self.lsd:
-                return True
+            if self.csrf and self.lsd: return True
         try:
             headers = {
                 'User-Agent': "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/139.0.0.0 Safari/537.36",
@@ -438,16 +427,12 @@ class InstagramChecker:
         }
         try:
             resp = requests.post(url, data=payload, headers=headers, timeout=20)
-            if f"{email}" in resp.text:
-                return True
-            else:
-                return False
+            return f"{email}" in resp.text
         except:
             return False
 
     def _check_web_create(self, email):
-        if not self._ensure_tokens():
-            return False
+        if not self._ensure_tokens(): return False
         url = "https://www.instagram.com/api/v1/web/accounts/web_create_ajax/attempt/"
         headers = {
             'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/149.0.0.0 Safari/537.36',
@@ -463,23 +448,18 @@ class InstagramChecker:
         try:
             r = self.session.post(url, headers=headers, cookies=cookies, data=data, timeout=10)
             if r.status_code == 200:
-                json_data = r.json()
-                if 'email' in json_data.get('errors', {}):
-                    return True
+                return 'email' in r.json().get('errors', {})
             return False
         except:
             return False
 
     def check_email(self, email):
-        if self._check_bloks(email):
-            return True
-        if self._check_web_create(email):
-            return True
+        if self._check_bloks(email): return True
+        if self._check_web_create(email): return True
         return False
 
     def get_user_data(self, user_id):
-        if not self._ensure_tokens():
-            return None
+        if not self._ensure_tokens(): return None
         url = "https://www.instagram.com/api/graphql"
         headers = {
             'User-Agent': "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/139.0.0.0 Safari/537.36",
@@ -515,14 +495,13 @@ class InstagramChecker:
             if response.status_code == 200:
                 data = response.json()
                 user = data.get('data', {}).get('user')
-                if user and user.get('username'):
-                    return user
+                if user and user.get('username'): return user
         except:
             pass
         return None
 
 # ═════════════════════════════════════════════════════════════════
-#  REPORT MANAGER — FIXED HTML ESCAPE
+#  REPORT MANAGER
 # ═════════════════════════════════════════════════════════════════
 class ReportManager:
     def __init__(self, token, chat_id, proxy=None):
@@ -537,33 +516,20 @@ class ReportManager:
         url = f"https://api.telegram.org/bot{self.token}/sendMessage"
         payload = {"chat_id": self.chat_id, "text": msg, "parse_mode": "HTML"}
         session = requests.Session()
-        if self.proxy:
-            session.proxies.update(self.proxy)
+        if self.proxy: session.proxies.update(self.proxy)
         for attempt in range(retries):
             try:
                 r = session.post(url, json=payload, timeout=15)
-                if r.status_code == 200:
-                    return True
-                else:
-                    if not self._error_logged:
-                        with open(self.log_file, 'a') as f:
-                            f.write(f"Telegram returned {r.status_code}: {r.text}\n")
-                        self._error_logged = True
-                    time.sleep(delay * (attempt + 1))
-            except Exception as e:
-                if not self._error_logged:
-                    with open(self.log_file, 'a') as f:
-                        f.write(f"Telegram send error: {e}\n")
-                    self._error_logged = True
+                if r.status_code == 200: return True
+                time.sleep(delay * (attempt + 1))
+            except Exception:
                 time.sleep(delay * (attempt + 1))
         return False
 
     def send_telegram(self, msg):
-        if not self._telegram_working:
-            return False
+        if not self._telegram_working: return False
         success = self._send_telegram_with_retry(msg)
-        if not success:
-            self._telegram_working = False
+        if not success: self._telegram_working = False
         return success
 
     def save_to_file(self, msg, filename='hits.txt'):
@@ -574,10 +540,7 @@ class ReportManager:
         followers = data.get('follower_count', 0)
         posts = data.get('media_count', 0)
         is_private = data.get('is_private', True)
-        if followers >= 50 and posts >= 0 and not is_private:
-            return "✅ Eligible"
-        else:
-            return "❌ Not Eligible"
+        return "✅ Eligible" if (followers >= 50 and posts >= 0 and not is_private) else "❌ Not Eligible"
 
     @staticmethod
     def _esc(s):
@@ -624,19 +587,13 @@ class ReportManager:
                 label, value = line.split(':', 1)
                 colored_lines.append(f"{BOLD}{CYAN}{label.strip()}{RESET}: {WHITE}{value.strip()}{RESET}")
             else:
-                if line.startswith('  ✦'):
-                    colored_lines.append(f"{GOLD}{line}{RESET}")
-                elif line.startswith('  🔗'):
-                    colored_lines.append(f"{CYAN}{line}{RESET}")
-                elif line.startswith('     🚀'):
-                    colored_lines.append(f"{YELLOW}{line}{RESET}")
-                elif line.startswith('━'):
-                    colored_lines.append(f"{DIM}{line}{RESET}")
-                else:
-                    colored_lines.append(f"{WHITE}{line}{RESET}")
+                if line.startswith('  ✦'): colored_lines.append(f"{GOLD}{line}{RESET}")
+                elif line.startswith('  🔗'): colored_lines.append(f"{CYAN}{line}{RESET}")
+                elif line.startswith('     🚀'): colored_lines.append(f"{YELLOW}{line}{RESET}")
+                elif line.startswith('━'): colored_lines.append(f"{DIM}{line}{RESET}")
+                else: colored_lines.append(f"{WHITE}{line}{RESET}")
         console_msg = '\n'.join(colored_lines)
 
-        # ── HTML safe message (escape all values) ──
         profile_url = f"https://instagram.com/{e(username)}"
         html_lines = [
             "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━",
@@ -682,19 +639,16 @@ class ReportManager:
                     sms_ent = data.get('sms_primary_masked_phone_number') or data.get('phone_number')
                     obf_email = data.get('obfuscated_email') or data.get('contact_point')
                     results = []
-                    if sms_ent:
-                        results.append(f"📞 {sms_ent}")
-                    if obf_email:
-                        results.append(f"📧 {obf_email}")
-                    if results:
-                        return " | ".join(results)
+                    if sms_ent: results.append(f"📞 {sms_ent}")
+                    if obf_email: results.append(f"📧 {obf_email}")
+                    if results: return " | ".join(results)
                     return data.get('dialog_body') or "-"
             return "-"
         except:
             return "-"
 
 # ═════════════════════════════════════════════════════════════════
-#  MAIN PROCESSING (2021 AGE RANGE)
+#  MAIN PROCESSING
 # ═════════════════════════════════════════════════════════════════
 reporter = ReportManager(bot_token, chat_id)
 google = GoogleChecker()
@@ -710,8 +664,7 @@ def process_user():
                 time.sleep(random.uniform(0.05, 0.15))
                 continue
             username = user_data.get('username')
-            if not username:
-                continue
+            if not username: continue
             followers = user_data.get('follower_count', 0)
             if followers < MIN_FOLLOWERS:
                 time.sleep(random.uniform(0.02, 0.08))
@@ -745,25 +698,17 @@ def process_user():
                 bad += 1
                 display()
             time.sleep(random.uniform(0.05, 0.15))
-        except Exception as e:
+        except Exception:
             time.sleep(random.uniform(0.1, 0.2))
             continue
 
-# ═════════════════════════════════════════════════════════════════
-#  MAIN — FIXED (no early exit)
-# ═════════════════════════════════════════════════════════════════
 if __name__ == "__main__":
     try:
-        # Start worker threads as daemon
         for _ in range(THREADS):
             t = threading.Thread(target=process_user, daemon=True)
             t.start()
-        
         print(f"{GREEN}✅ {THREADS} threads started!{RESET}")
-        print(f"{DIM}   Press Ctrl+C to stop{RESET}")
-        print()
-        
-        # Keep main thread alive forever
+        print(f"{DIM}   Press Ctrl+C to stop{RESET}\n")
         while True:
             time.sleep(1)
     except KeyboardInterrupt:
@@ -772,4 +717,3 @@ if __name__ == "__main__":
     except Exception as e:
         print(f"\n{RED}❌ Fatal error: {e}{RESET}")
         time.sleep(5)
-     
